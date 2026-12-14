@@ -2,6 +2,7 @@ import sys
 import os
 import subprocess
 import platform
+import re
 import requests
 import interface
 import network_utils
@@ -22,7 +23,8 @@ else:
 
 def parse_version(version_str):
     # Limpia caracteres como 'v' y convierte '1.1.0' en una tupla (1, 1, 0) para comparar.
-    return tuple(map(int, version_str.lower().replace("v", "").split(".")))
+    numeric_parts = re.findall(r"\d+", version_str)
+    return tuple(int(part) for part in numeric_parts) if numeric_parts else (0,)
 
 def check_for_updates_silently(root_window=None):
     # Consulta la API de GitHub de forma segura. Si detecta una versión superior,
@@ -41,6 +43,8 @@ def check_for_updates_silently(root_window=None):
 
         data = response.json()
         remote_version_str = data.get("tag_name", "1.0.0")
+
+        logger.info(f"Versión local: {CURRENT_VERSION} | Versión remota: {remote_version_str}")
 
         if parse_version(remote_version_str) > parse_version(CURRENT_VERSION):
             logger.warning(f"¡Nueva versión de seguridad detectada en GitHub: {remote_version_str}!")
@@ -106,6 +110,9 @@ def download_new_version(url, target_name):
     try:
         logger.info(f"Iniciando descarga segura de la actualización desde: {url}")
         response = network_utils.retry_request(fetch_stream)
+        if response.status_code != 200:
+            logger.error(f"Descarga fallida. Status code: {response.status_code}")
+            return False
 
         # Cuando retry_request garantiza un canal limpio (200), graba
         with open(target_path, "wb") as f:
@@ -137,18 +144,21 @@ def apply_update():
         bat_content = f"""@echo off
 setlocal disabledelayedexpansion
 set _MEIPASS=
-timeout /t 3 /nobreak > nul
+set /a retries=0
+timeout /t 2 /nobreak > nul
         
 :loop
-taskkill /f /im "Gandalf_key.exe" >nul 2>&1
-del "{exe_path}" >nul 2>&1
-if exist "{exe_path}" (
+taskkill /f /im "{exe_name}" >nul 2>&1
+move /y "{update_exe_path}" "{exe_path}" >nul 2>&1
+if exist "{update_exe_path}" (
+    set /a retries+=1
+    if %retries% GEQ 15 goto cleanup
     timeout /t 1 /nobreak > nul
     goto loop
 )
-ren "{update_exe_path}" "{exe_name}"
 timeout /t 1 /nobreak > nul
 start "" "{exe_path}"
+:cleanup
 del "%~f0" & exit
 """
         with open(bat_path, "w", encoding="utf-8") as f:
@@ -170,10 +180,9 @@ del "%~f0" & exit
         sh_path = os.path.join(_BASE_DIR, "update.sh")
         sh_content = f"""#!/bin/bash
 sleep 2
-rm "{exe_path}"
-mv "{update_exe_path}" "{exe_path}"
+mv -f "{update_exe_path}" "{exe_path}"
 chmod +x "{exe_path}"
-./"{exe_name}" &
+"{exe_path}" &
 rm "$0"
 """
         with open(sh_path, "w", encoding='utf-8') as f:
